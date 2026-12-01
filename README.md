@@ -1,6 +1,12 @@
 # Interactive AI Tutor Assistant
 
-An AI-powered tutoring assistant for university tutors and students at OAMK (Oulu University of Applied Sciences). Built with LangGraph, MCP, and DeepSeek LLM. Supports two real degree programs: **TVT2025S-OHJ** (Finnish) and **DIN2025S** (English).
+An AI-powered tutoring assistant for university tutors and students at OAMK (Oulu University of Applied Sciences). Built with **FastAPI Smart Router**, **LangGraph**, **FastMCP**, **ChromaDB RAG**, and **DeepSeek LLM** via **OpenClaw Telegram Gateway**. Deployed in production on **CSC cPouta** cloud. Supports two real degree programs: **TVT2025S-OHJ** (Finnish) and **DIN2025S** (English).
+
+## Documentation
+
+- **[System Manual (`docs/SYSTEM_MANUAL.md`)](docs/SYSTEM_MANUAL.md)** — Complete User Guide (Teacher & Student commands), Technical Architecture, Security & Azure Entra ID (OIDC) integration plan, LLM Provider Switching Guide, and CSC cPouta Deployment Guide.
+- **[AI Optimization Plan (`docs/AI_OPTIMIZATION_PLAN.md`)](docs/AI_OPTIMIZATION_PLAN.md)** — Hybrid Smart Router design, deterministic 0-token command routing, Sliding Window history trimming (`8,721 → 464–966` tokens per RAG query), and cost projections.
+- **[Research & Technology Choices (`docs/RESEARCH.md`)](docs/RESEARCH.md)** — Rationale behind LangGraph, MCP, MySQL, RAG, and DeepSeek.
 
 ## Features
 
@@ -35,15 +41,16 @@ An AI-powered tutoring assistant for university tutors and students at OAMK (Oul
 
 | Component | Technology |
 |---|---|
+| Smart Router (LLM Proxy) | FastAPI (`agents/smart_router.py`), 0-token deterministic FSM + Sliding Window RAG |
 | Agent framework | LangGraph 20+ agents, Router pattern |
-| LLM | DeepSeek (`deepseek-v4-flash`) via OpenClaw |
+| LLM | DeepSeek (`deepseek-chat`) — switchable to Groq / OpenAI / Ollama via `.env` |
 | MCP server | FastMCP, 33 tools, SSE transport |
-| Database | MySQL 8.0 (`peppi_db`), connection pooling |
-| Authentication | bcrypt, teacher/student roles, 3-attempt lockout |
-| RAG | Chroma + sentence-transformers (CPU-only), 88 chunks, smart chunking |
-| Telegram | OpenClaw gateway |
+| Database | MySQL 8.0 (`peppi_db`), connection pooling, audit log (`teacher_query_log`) |
+| Authentication & Security | `bcrypt`, rate limiting (5 attempts / 5 min), 24h session TTL, RBAC/IDOR checks, `ROUTER_API_KEY` Bearer auth |
+| RAG | ChromaDB (persistent volume) + `sentence-transformers` (CPU-only `all-MiniLM-L6-v2`), auto-indexing |
+| Telegram | OpenClaw gateway (private Docker network, loopback-only host bindings) |
 | Scheduler | APScheduler (AsyncIOScheduler), cron trigger |
-| Infrastructure | Docker, docker-compose, GitHub Actions CI/CD |
+| Infrastructure | Docker (non-root `appuser`, `cap_drop: ALL`), CSC cPouta cloud, GitHub Actions CI/CD |
 
 ## Programs in the System
 
@@ -168,11 +175,21 @@ docker compose run --rm app python run_scheduler.py
 ```
 
 ### Services
-| Container | Description | Port |
+| Container | Description | Host Binding |
 |---|---|---|
-| `peppi-mysql` | MySQL database | 3306 |
-| `peppi-mcp` | FastMCP server (SSE) | 8000 |
-| `peppi-app` | LangGraph CLI app | — |
+| `peppi-mysql` | MySQL 8.0 database (`mysql_data` volume) | Internal network only |
+| `peppi-mcp` | FastMCP server (SSE, non-root `appuser`) | `127.0.0.1:8000` |
+| `peppi-router` | Smart Router FastAPI proxy (non-root `appuser`, Bearer auth) | `127.0.0.1:8080` |
+| `openclaw-gateway` | OpenClaw Telegram gateway (`http://peppi-router:8080/v1`) | `127.0.0.1:18789` |
+| `peppi-app` | Local LangGraph CLI app (excluded in `docker-compose.prod.yml`) | — |
+
+### Production Deployment (CSC cPouta)
+```bash
+./deploy_pouta.sh
+# Or directly:
+docker compose -f docker-compose.prod.yml up -d --build
+```
+See [Section 4 of `docs/SYSTEM_MANUAL.md`](docs/SYSTEM_MANUAL.md#4-csc-cpouta-deployment--operations-guide) for full OpenStack setup, Security Group rules, and MySQL backup commands.
 
 ### Default credentials (demo)
 | Role | Email / Number | Password |
