@@ -311,21 +311,21 @@ GitHub Actions pipeline runs on push to `main` and `rag-implementation` branches
 
 ## Project Status
 
-✅ LangGraph 20+ agents with Router pattern
-✅ FastMCP server with 30+ tools (SSE transport)
-✅ Smart Router (`agents/smart_router.py`) — 0-token deterministic login & menu commands + Sliding Window RAG
-✅ MySQL database with real TVT + DIN curriculum (72 courses)
-✅ bcrypt authentication, teacher/student roles, rate limiting (5 attempts / 5 min), 24h session TTL, `change password`
-✅ RAG system with official OAMK course descriptions (persistent `chroma_data` volume, auto-indexing)
-✅ Smart chunking (separator-based + character-based fallback)
-✅ Enrollment requests workflow with group tutor ownership verification
-✅ Analytics, risk reports, curriculum, project eligibility (`projects`), live router metrics (`stats`)
-✅ Adaptive risk scoring (credit gap + study right buffer)
-✅ Morning Brief on demand & weekly scheduler (APScheduler)
-✅ Fuzzy student search (partial name or student number)
-✅ "Back" / "cancel" at any input step
-✅ Docker hardening (non-root `appuser`, `cap_drop: ALL`, `127.0.0.1` bindings, `ROUTER_API_KEY`)
-✅ Deployed 24/7 on CSC cPouta cloud (`docker-compose.prod.yml`, `deploy_pouta.sh`)
-✅ 17 automated unit tests (`test_smart_router.py`) + GitHub Actions CI/CD
-✅ OpenClaw + Telegram bot connected over private Docker network
-✅ Full documentation (`docs/SYSTEM_MANUAL.md`, `docs/AI_OPTIMIZATION_PLAN.md`, `docs/RESEARCH.md`)
+- ✅ LangGraph 20+ agents with Router pattern
+- ✅ FastMCP server with 30+ tools (SSE transport)
+- ✅ Smart Router (`agents/smart_router.py`) — 0-token deterministic login & menu commands + Sliding Window RAG
+- ✅ MySQL database with real TVT + DIN curriculum (72 courses)
+- ✅ bcrypt authentication, teacher/student roles, rate limiting (5 attempts / 5 min), 24h session TTL, `change password`
+- ✅ RAG system with official OAMK course descriptions (persistent `chroma_data` volume, auto-indexing)
+- ✅ Smart chunking (separator-based + character-based fallback)
+- ✅ Enrollment requests workflow with group tutor ownership verification
+- ✅ Analytics, risk reports, curriculum, project eligibility (`projects`), live router metrics (`stats`)
+- ✅ Adaptive risk scoring (credit gap + study right buffer)
+- ✅ Morning Brief on demand & weekly scheduler (APScheduler)
+- ✅ Fuzzy student search (partial name or student number)
+- ✅ "Back" / "cancel" at any input step
+- ✅ Docker hardening (non-root `appuser`, `cap_drop: ALL`, `127.0.0.1` bindings, `ROUTER_API_KEY`)
+- ✅ Deployed 24/7 on CSC cPouta cloud (`docker-compose.prod.yml`, `deploy_pouta.sh`)
+- ✅ 17 automated unit tests (`test_smart_router.py`) + GitHub Actions CI/CD
+- ✅ OpenClaw + Telegram bot connected over private Docker network
+- ✅ Full documentation (`docs/SYSTEM_MANUAL.md`, `docs/AI_OPTIMIZATION_PLAN.md`, `docs/RESEARCH.md`)
