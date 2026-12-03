@@ -1,12 +1,12 @@
 # Interactive AI Tutor Assistant
 
-An AI-powered tutoring assistant for university tutors and students at OAMK (Oulu University of Applied Sciences). Built with **FastAPI Smart Router**, **LangGraph**, **FastMCP**, **ChromaDB RAG**, and **DeepSeek LLM** via **OpenClaw Telegram Gateway**. Deployed in production on **CSC cPouta** cloud. Supports two real degree programs: **TVT2025S-OHJ** (Finnish) and **DIN2025S** (English).
+An AI-powered tutoring assistant for university tutors and students at OAMK (Oulu University of Applied Sciences). Built with FastAPI Smart Router, LangGraph, FastMCP, ChromaDB RAG, and DeepSeek LLM via OpenClaw, deployed on CSC cPouta. Supports two real degree programs: **TVT2025S-OHJ** (Finnish) and **DIN2025S** (English).
 
-## Documentation
+## Docs
 
-- **[System Manual (`docs/SYSTEM_MANUAL.md`)](docs/SYSTEM_MANUAL.md)** — Complete User Guide (Teacher & Student commands), Technical Architecture, Security & Azure Entra ID (OIDC) integration plan, LLM Provider Switching Guide, and CSC cPouta Deployment Guide.
-- **[AI Optimization Plan (`docs/AI_OPTIMIZATION_PLAN.md`)](docs/AI_OPTIMIZATION_PLAN.md)** — Hybrid Smart Router design, deterministic 0-token command routing, Sliding Window history trimming (`8,721 → 464–966` tokens per RAG query), and cost projections.
-- **[Research & Technology Choices (`docs/RESEARCH.md`)](docs/RESEARCH.md)** — Rationale behind LangGraph, MCP, MySQL, RAG, and DeepSeek.
+- [System Manual](docs/SYSTEM_MANUAL.md) — user guide for teachers and students, architecture, security, Azure Entra ID plan, LLM switching, and CSC cPouta deployment.
+- [AI Optimization Plan](docs/AI_OPTIMIZATION_PLAN.md) — how Smart Router handles menu commands with 0 LLM tokens and trims RAG history (8,721 → 464–966 tokens).
+- [Research & Technology Choices](docs/RESEARCH.md) — why I chose LangGraph, MCP, MySQL, RAG, and DeepSeek.
 
 ## Features
 
@@ -292,14 +292,16 @@ A traditional chatbot processes one question and returns one answer. LangGraph m
 
 ## Security
 
-- Passwords hashed with bcrypt (`$2b$12$...`)
-- Teachers see only students in their own groups (via `group_cohort.idteacher`)
-- Enrollment request ownership verified before approve/reject
-- Password input via `getpass` (hidden from terminal)
-- MySQL connection pooling (`aiomysql.create_pool`, maxsize=10)
+- Passwords hashed with bcrypt (`$2b$12$...`), password values masked in logs
+- Login rate limiting (5 failed attempts → 5 minute lockout) and 24-hour session TTL
+- Teachers can only view, enroll, grade, or approve requests for students in their own groups (`group_cohort.idteacher`)
+- Teacher commands logged to `teacher_query_log` for auditing
+- Bearer token (`ROUTER_API_KEY`) between OpenClaw and Smart Router — OpenClaw does not have the real DeepSeek API key
+- Non-root Docker containers (`appuser`, `cap_drop: ALL`, `no-new-privileges`), all ports bound to `127.0.0.1` only (MySQL internal only)
+- MySQL connection pooling (`aiomysql.create_pool`, maxsize=10) and parameterized SQL queries
 - Input validation on grades (1-5), statuses, request IDs
-- "Back" cancellation at any input step via `BackException`
-- OpenClaw: Telegram allowlist (single user ID), dangerous commands denied
+- "Back" / "cancel" at any input step
+- OpenClaw: Telegram allowlist, group chats disabled, dangerous tools (`exec`, `write`, `edit`, `cron`) denied
 
 ## CI/CD
 
@@ -310,23 +312,20 @@ GitHub Actions pipeline runs on push to `main` and `rag-implementation` branches
 ## Project Status
 
 ✅ LangGraph 20+ agents with Router pattern
-✅ FastMCP server with 15+ tools (SSE transport)
+✅ FastMCP server with 30+ tools (SSE transport)
+✅ Smart Router (`agents/smart_router.py`) — 0-token deterministic login & menu commands + Sliding Window RAG
 ✅ MySQL database with real TVT + DIN curriculum (72 courses)
-✅ bcrypt authentication, teacher/student roles, 3-attempt lockout
-✅ RAG system with official OAMK course descriptions (88 chunks)
+✅ bcrypt authentication, teacher/student roles, rate limiting (5 attempts / 5 min), 24h session TTL, `change password`
+✅ RAG system with official OAMK course descriptions (persistent `chroma_data` volume, auto-indexing)
 ✅ Smart chunking (separator-based + character-based fallback)
-✅ Enrollment requests workflow with ownership verification
-✅ Analytics, risk reports, curriculum, export
+✅ Enrollment requests workflow with group tutor ownership verification
+✅ Analytics, risk reports, curriculum, project eligibility (`projects`), live router metrics (`stats`)
 ✅ Adaptive risk scoring (credit gap + study right buffer)
-✅ Morning Brief on teacher login
-✅ Autonomous weekly scheduler (APScheduler, Telegram notifications)
+✅ Morning Brief on demand & weekly scheduler (APScheduler)
 ✅ Fuzzy student search (partial name or student number)
-✅ Prerequisites check for project enrollment
-✅ "Back" cancellation at any input step
-✅ Docker + docker-compose deployment
-✅ GitHub Actions CI/CD
-✅ OpenClaw + Telegram bot connected (MCP tools verified)
-✅ Connection pooling, ownership checks, getpass security
-✅ Full Telegram end-to-end command routing
-✅ Telegram bot with session management (login/logout)
-✅ Security tested (prompt injection resistant)
+✅ "Back" / "cancel" at any input step
+✅ Docker hardening (non-root `appuser`, `cap_drop: ALL`, `127.0.0.1` bindings, `ROUTER_API_KEY`)
+✅ Deployed 24/7 on CSC cPouta cloud (`docker-compose.prod.yml`, `deploy_pouta.sh`)
+✅ 17 automated unit tests (`test_smart_router.py`) + GitHub Actions CI/CD
+✅ OpenClaw + Telegram bot connected over private Docker network
+✅ Full documentation (`docs/SYSTEM_MANUAL.md`, `docs/AI_OPTIMIZATION_PLAN.md`, `docs/RESEARCH.md`)

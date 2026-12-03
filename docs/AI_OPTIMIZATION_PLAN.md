@@ -1,95 +1,83 @@
-# AI Usage & Cost Optimization Plan
+# AI Usage and Token Optimization Plan
 
-## 1. Executive Summary
+## 1. The Problem Before
 
-In the initial Telegram + OpenClaw architecture, **every single user message**—including greetings (`hi`), login steps (`teacher`, email, password), and structured database commands (`students`, `risk`, `my courses`)—was forwarded to the upstream LLM (`DeepSeek`) with the full conversation history and MCP tool definitions.
+When I first connected the Telegram bot through OpenClaw, **every single message** went to the DeepSeek API — even simple things like `hi`, typing `teacher`, entering email/password, or running `students` and `risk`.
 
-To make the **OAMK Interactive AI Tutor** production-ready, predictable, and cost-efficient, we introduced a **Hybrid Smart Router** (`agents/smart_router.py`) sitting between OpenClaw and the upstream LLM API.
-
-**Measured production impact:**
-- **~85–95% of all user requests** (authentication + all 20+ structured teacher/student commands) are now handled **deterministically in <50 ms for 0 LLM tokens** and **0% hallucination risk**.
-- For the remaining **5–15% semantic questions** (natural-language Q&A), a **Sliding Window History Trimmer** + **Local CPU RAG (ChromaDB)** reduced per-query token consumption from **8,721 tokens down to 464–966 tokens** (**~89–95% reduction per LLM call**).
-- Live savings are observable in real time via `GET /metrics` and the teacher Telegram command `stats`.
-
----
-
-## 2. Problem Analysis (Before Optimization)
-
-| Issue | Root Cause | Impact |
-|---|---|---|
-| High token burn on trivial turns | Full OpenClaw system prompt + conversation transcript + tool schemas sent on every message | 6,000–9,000 tokens per simple command (`hi`, `students`, `logout`) |
-| Latency on menu actions | Round-trip to external LLM API + tool-call loop for deterministic SQL queries | 3–7 seconds response time for basic menu clicks |
-| Hallucination risk on academic records | LLM occasionally summarized or fabricated student names/grades when context grew long | Unacceptable for real university academic records (Peppi/OAMK) |
-| Growing context bloat | OpenClaw prepended runtime/internal context blocks across multi-turn conversations | Unbounded prompt growth over long sessions |
+Because OpenClaw includes the system prompt, conversation history, and MCP tool schemas in every request, this caused a few problems:
+- **Too many tokens wasted on simple commands:** 6,000–9,000 tokens per message just to open a menu or list 5 students.
+- **Slow replies:** 3–6 seconds for a basic database query.
+- **Hallucination risk:** when the chat history got long, the LLM could sometimes make up student names or grades instead of calling the database.
+- **Growing context:** OpenClaw adds internal runtime metadata blocks to messages, so the prompt kept getting bigger over a session.
 
 ---
 
-## 3. Hybrid Routing Strategy (After Optimization)
+## 2. How I Fixed It: Smart Router (`agents/smart_router.py`)
 
-The Smart Router exposes an OpenAI-compatible endpoint (`POST /v1/chat/completions`) that OpenClaw calls over a private Docker network (`http://peppi-router:8080/v1`). Every incoming request is classified into one of two execution paths:
+To solve this, I added a lightweight **FastAPI Smart Router** (`peppi-router`, port `8080`) between OpenClaw and the LLM API. It speaks the standard OpenAI `/v1/chat/completions` format, so OpenClaw talks to it over the private Docker network (`http://peppi-router:8080/v1`) without needing any changes to OpenClaw itself.
+
+Every message now takes one of two paths:
 
 ```mermaid
 flowchart LR
     U[Telegram User] --> OC[OpenClaw Gateway]
-    OC --> SR[Smart Router FastAPI :8080]
-    SR -->|Auth FSM / Menu Commands| DET["Deterministic Engine (0 tokens, <50ms)"]
+    OC --> SR[Smart Router :8080]
+    SR -->|Login / Menu commands| DET["Python + MySQL (0 tokens, ~30ms)"]
     DET --> DB[(MySQL 8.0 peppi_db)]
-    SR -->|Natural Language Q&A| TRIM[Sliding Window + Local RAG]
-    TRIM --> CH[(ChromaDB CPU Embeddings)]
-    TRIM --> LLM[Upstream LLM API: DeepSeek / Groq / OpenAI]
+    SR -->|Free-text questions| TRIM[Sliding Window + Local RAG]
+    TRIM --> CH[(ChromaDB on CPU)]
+    TRIM --> LLM[DeepSeek / Groq / OpenAI]
 ```
 
-### 3.1 Deterministic Layer (0 LLM Tokens)
+### Path 1: Deterministic commands (0 LLM tokens)
 
-All structured workflows execute directly in Python against `peppi_db` (via `aiomysql` connection pool) and `mcp_server` tools without touching any external LLM:
+If the message is part of login or matches a known command, Smart Router handles it directly in Python using `database/db_connector.py` and the tool functions from `mcp_server.py`. No LLM call is made at all:
 
-| Category | Operations Handled Deterministically | Token Cost |
+| Group | Handled without LLM | Token cost |
 |---|---|---|
-| **Authentication & Security FSM** | Greeting, role selection (`teacher`/`student`), email or `H`-number capture, `bcrypt` verification, retry UX, rate limiting (5 attempts / 5 min), 24h session TTL, `change password`, `logout`, `cancel`/`back` | **0 tokens** |
-| **Teacher Commands (13)** | `students`, `risk`, `requests`, `analytics`, `curriculum [code]`, `projects`, `profile [student]`, `enroll [student] [course]`, `grade [student] [course] [1-5]`, `morning brief`, `approve [id]`, `reject [id]`, `stats` | **0 tokens** |
-| **Student Commands (8)** | `my profile`, `my courses`, `courses`, `my progress`, `projects`, `enroll [course]`, `my requests`, `menu`/`help` | **0 tokens** |
-| **Access Control & Audit** | Teacher group ownership verification (RBAC/IDOR protection), `teacher_query_log` audit entries | **0 tokens** |
+| **Login & Auth** | `hi`, role choice (`teacher`/`student`), email or student number, `bcrypt` password check, retry on typo, 5-attempt lockout, 24h session TTL, `change password`, `logout`, `cancel`/`back` | **0 tokens** |
+| **Teacher commands (13)** | `students`, `risk`, `requests`, `analytics`, `curriculum [code]`, `projects`, `profile [student]`, `enroll`, `grade`, `morning brief`, `approve [id]`, `reject [id]`, `stats` | **0 tokens** |
+| **Student commands (8)** | `my profile`, `my courses`, `courses`, `my progress`, `projects`, `enroll [course]`, `my requests`, `menu`/`help` | **0 tokens** |
+| **Security & Logging** | Teacher group ownership checks (`verify_student_ownership`, `verify_request_ownership`), writing actions to `teacher_query_log` | **0 tokens** |
 
-### 3.2 Semantic Layer (RAG + LLM with Sliding Window)
+### Path 2: Free-text questions (RAG + Sliding Window)
 
-Only genuine natural-language questions (e.g., *"How do I apply for a study right extension at OAMK?"*, *"What prerequisites do I need before Year 3?"*) are forwarded to the upstream LLM.
+Only real natural-language questions (like *"How do I apply for a study right extension at OAMK?"* or *"What does course IN00DL11 cover?"*) get forwarded to DeepSeek.
 
-Before forwarding, `agents/smart_router.py` applies three optimizations:
-1. **Local CPU RAG Retrieval (0 API tokens):** Queries persistent ChromaDB (`all-MiniLM-L6-v2` running locally on CPU) for the top 3 matching chunks from OAMK's official guides (`study_right_guide.txt`, `student_faq.txt`, `curriculum_guide.txt`, `course_descriptions*.txt`, `tutoring_calendar.txt`).
-2. **Sliding Window History Trimming (`MAX_LLM_HISTORY_MESSAGES=6`):** Retains system instructions and only the most recent 6 conversational turns, preventing orphaned tool messages.
-3. **Metadata Wrapper Stripping:** Strips verbose OpenClaw runtime/internal context blocks (`OpenClaw runtime context:`, `<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>`, JSON sender headers) from prior turns before sending to the LLM.
+Before sending them to the LLM, Smart Router does three things to keep token usage small:
+1. **Local RAG search (0 API tokens):** Searches ChromaDB locally on CPU (`all-MiniLM-L6-v2`) and pulls the top 3 relevant chunks from `documents/*.txt` and `rag/study_right_guide.txt`.
+2. **Sliding Window (`MAX_LLM_HISTORY_MESSAGES=6`):** Only keeps the system prompt and the last 6 messages instead of sending the whole chat history.
+3. **Strips OpenClaw metadata:** Removes OpenClaw's internal runtime blocks (`OpenClaw runtime context:`, `<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>`, and JSON sender headers) from older turns before forwarding.
 
 ---
 
-## 4. Measured Benchmarks & Cost Projection
+## 3. Real Numbers From Testing (CSC cPouta)
 
-### 4.1 Measured Production Comparison (CSC cPouta Deployment)
+Here is what I measured before and after adding Smart Router and the Sliding Window:
 
-| Typical Session Workflow | Before (LLM-Only) | After (Smart Router) | Reduction |
+| Action in a typical session | Before (LLM only) | After (Smart Router) | Savings |
 |---|---:|---:|---:|
-| Login flow (`hi` → `teacher` → email → password) | ~24,000 tokens (4 calls) | **0 tokens** | **100%** |
-| 5 structured commands (`students`, `risk`, `analytics`, `projects`, `logout`) | ~35,000 tokens (5 calls) | **0 tokens** | **100%** |
-| 1 natural-language RAG question (*study right extension*) | **8,721 tokens** (full bloated history) | **464–966 tokens** (trimmed + RAG) | **89–95%** |
-| **Total per typical 10-turn session** | **~67,721 tokens** | **~700 tokens** | **~98.9%** |
-| Median response latency (menu commands) | ~3.5–5.5 s | **~25–50 ms** | **~100× faster** |
+| Login (`hi` → `teacher` → email → password) | ~24,000 tokens (4 calls) | **0 tokens** | **100%** |
+| 5 menu commands (`students`, `risk`, `analytics`, `projects`, `logout`) | ~35,000 tokens (5 calls) | **0 tokens** | **100%** |
+| 1 RAG question (*study right extension*) | **8,721 tokens** (full history) | **464–966 tokens** (trimmed + RAG) | **~89–95%** |
+| **Total for a 10-message session** | **~67,721 tokens** | **~700 tokens** | **~98.9%** |
+| Response time for menu commands | 3.5–5.5 sec | **~30 ms** | **~100x faster** |
 
-### 4.2 Estimated Cost at OAMK Scale (DeepSeek API Pricing)
+### Rough cost at OAMK scale
 
-Assuming **500 active students + 30 teachers**, averaging **3 sessions per week** (~6,400 sessions/month):
-- **Before optimization:** ~433M tokens/month → **~$60–$90 / month** (plus high latency & rate-limit exposure).
-- **After optimization:** ~4.5M tokens/month → **<$1.00 / month** on DeepSeek (`$0.14 / 1M` input tokens).
+With 500 students and 30 teachers doing around 3 sessions per week (~6,400 sessions/month):
+- **Before:** ~433M tokens/month → roughly **$60–$90 / month**.
+- **After:** ~4.5M tokens/month → **under $1 / month** with DeepSeek (`$0.14` per 1M input tokens).
 
-### 4.3 Live Observability
+### Checking live stats
 
-Teachers and administrators can inspect real-time savings at any time:
-- **In Telegram:** send `stats` (logged in as teacher) to view `Total Requests`, `Deterministic (0 tokens)`, `Forwarded to LLM (RAG)`, `Deterministic Ratio %`, and `Estimated Tokens Saved`.
-- **Via HTTP API:** `GET http://127.0.0.1:8080/metrics` (protected by `Authorization: Bearer <ROUTER_API_KEY>`).
+Teachers can check the actual savings right inside Telegram with the `stats` command (or via `GET http://127.0.0.1:8080/metrics` with the `ROUTER_API_KEY` Bearer token). It shows total requests, how many were handled for 0 tokens, how many went to the LLM, and estimated tokens saved.
 
 ---
 
-## 5. Future Optimization Roadmap
+## 4. What Could Be Improved Next
 
-1. **Semantic Response Cache (Redis / SQLite):** Cache answers to frequently asked OAMK policy questions (e.g., study right extensions, exam retake rules, graduation thesis steps) with a 24-hour TTL to drop recurring FAQ token costs to near zero.
-2. **Tiered Model Routing:** Route short factual RAG questions to ultra-cheap/fast models (`deepseek-chat` or `llama-3.1-8b-instant` on Groq) and reserve reasoning models (`deepseek-reasoner`) only for complex multi-year study planning queries.
-3. **Self-Hosted Local LLM (GDPR / Zero External API Cost):** Because Smart Router already speaks standard OpenAI-compatible HTTP (`UPSTREAM_LLM_URL`), OAMK can point `LLM_PROVIDER=custom` to a local **Ollama** or **vLLM** instance running on a CSC Pouta GPU flavor (`gpu.small` / Puhti) so zero student queries ever leave Finnish academic infrastructure.
-4. **Prompt & Chunk Tuning:** Periodically review `teacher_query_log` and anonymous RAG queries to refine chunk sizes in `documents/` and convert newly discovered repetitive queries into deterministic router rules.
+1. **FAQ response cache:** Cache answers to common OAMK policy questions (study right extensions, exam retakes, thesis rules) for 24 hours so repeated questions don't hit the LLM at all.
+2. **Model routing by complexity:** Keep fast/cheap models (`deepseek-chat` or Groq `llama-3.3-70b-versatile`) for normal Q&A and only use heavier reasoning models if a student asks for a complex multi-year study plan.
+3. **Local LLM on CSC Pouta GPU (GDPR):** Since Smart Router uses a standard OpenAI-compatible URL (`UPSTREAM_LLM_URL`), OAMK could point it to a self-hosted **Ollama** or **vLLM** server inside CSC. That way no student data ever leaves Finland and API cost drops to zero.
+4. **Tuning RAG chunks:** Review `teacher_query_log` over time to spot new common questions and either improve the docs in `documents/` or turn frequent queries into deterministic commands.
